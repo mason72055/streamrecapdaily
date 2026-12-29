@@ -413,11 +413,35 @@ def load_media_branch():
     return json.loads(state.read_text()) if state.exists() else {}
 
 
-def publish_media(files, posted):
-    cutoff = time.time() - 4 * 86400
-    for f in (MEDIA / "clips").glob("*.mp4"):
-        if f.stat().st_mtime < cutoff:
+def prune_clips(folder, today=None, keep_days=4):
+    """Delete stored clips older than keep_days, going by the YYYYMMDD at the start of the name.
+    (File times can't be used: git gives every file today's time when it downloads the branch.)
+    Files without a date in the name are left alone."""
+    cutoff = (today or dt.date.today()) - dt.timedelta(days=keep_days)
+    removed = 0
+    for f in Path(folder).glob("*.mp4"):
+        m = re.match(r"(\d{8})-", f.name)
+        try:
+            made_on = dt.datetime.strptime(m.group(1), "%Y%m%d").date() if m else None
+        except ValueError:
+            made_on = None
+        if made_on and made_on < cutoff:
             f.unlink()
+            removed += 1
+    return removed
+
+
+def ran_today():
+    """True if this page already scheduled its clips for today (Central time)."""
+    f = MEDIA / "today.json"
+    if not f.exists():
+        return False
+    today = dt.datetime.now(ZoneInfo(CFG["timezone"])).date().isoformat()
+    return any(e.get("central_date") == today for e in json.loads(f.read_text()))
+
+
+def publish_media(files, posted):
+    log(f"Cleaned up {prune_clips(MEDIA / 'clips')} old stored clips.")
     for f in files:
         shutil.copy(f, MEDIA / "clips" / f.name)
     (MEDIA / "posted.json").write_text(json.dumps(posted, indent=1))
@@ -428,7 +452,11 @@ def publish_media(files, posted):
     g("config", "user.email", "bot@users.noreply.github.com")
     g("add", "-A")
     g("commit", "-q", "-m", f"clips {dt.date.today()}")
-    g("push", "-q", "--force", f"https://x-access-token:{GH_TOKEN}@github.com/{REPO}.git", MEDIA_BRANCH)
+    try:
+        g("push", "-q", "--force", f"https://x-access-token:{GH_TOKEN}@github.com/{REPO}.git", MEDIA_BRANCH)
+    except subprocess.CalledProcessError as e:
+        why = (e.stderr or b"").decode(errors="replace").replace(GH_TOKEN or "\0", "***")
+        raise RuntimeError(f"Upload to GitHub failed: {why[-800:]}") from None
     urls = {}
     for f in files:
         u = f"https://raw.githubusercontent.com/{REPO}/{MEDIA_BRANCH}/clips/{f.name}"
@@ -577,6 +605,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--batch", help="post a hand-made batch: folder with batch.json + mp4 files")
+    ap.add_argument("--once-a-day", action="store_true", help="stop if today's clips were already scheduled")
     args = ap.parse_args()
     if args.batch:
         return post_batch(Path(args.batch))
@@ -598,6 +627,9 @@ def main():
             raise
 
     posted = {} if args.dry_run else load_media_branch()
+    if args.once_a_day and not args.dry_run and ran_today():
+        log("Today's clips are already scheduled - nothing to do.")
+        return
     token = twitch_token()
     log("Twitch login OK")
     picks = find_candidates(token, posted)
@@ -624,7 +656,8 @@ def main():
         for c, _ in made:
             posted[c["id"]] = dt.date.today().isoformat()
         today = [{"streamer": c["broadcaster_name"], "paid": bool(c.get("paid")), "title": c["title"],
-                  "platform": c.get("platform", "Twitch"), "date": dt.date.today().isoformat()} for c, _ in made]
+                  "platform": c.get("platform", "Twitch"), "date": dt.date.today().isoformat(),
+                  "central_date": dt.datetime.now(ZoneInfo(CFG["timezone"])).date().isoformat()} for c, _ in made]
         (MEDIA / "today.json").write_text(json.dumps(today, indent=1))
         urls = publish_media([f for _, f in made], posted)
         # paid clips get the LAST slots of the day (evening), so the 30-minute submit window is easy

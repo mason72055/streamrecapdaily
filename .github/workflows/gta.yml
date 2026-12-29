@@ -2,6 +2,10 @@ name: GTA 6 clips
 
 on:
   schedule:
+    # GitHub often starts these hours late, so there are three tries a day.
+    # The first one to finish does the work; the others see that and stop (--once-a-day).
+    - cron: "43 11 * * *"
+    - cron: "43 13 * * *"
     - cron: "13 16 * * *"   # about 10:13 AM Central every day
   workflow_dispatch:
     inputs:
@@ -9,6 +13,10 @@ on:
         description: "Test only (make clips, post nothing)"
         type: boolean
         default: true
+
+concurrency:
+  group: gta-clips
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -40,6 +48,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
             python run.py --dry-run
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            python run.py --once-a-day
           else
             python run.py
           fi

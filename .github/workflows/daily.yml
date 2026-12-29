@@ -2,6 +2,10 @@ name: Daily clips
 
 on:
   schedule:
+    # GitHub often starts these hours late, so there are three tries a day.
+    # The first one to finish does the work; the others see that and stop (--once-a-day).
+    - cron: "7 11 * * *"
+    - cron: "7 13 * * *"
     - cron: "7 15 * * *"   # about 9:07 AM Central every day
   workflow_dispatch:
     inputs:
@@ -9,6 +13,10 @@ on:
         description: "Test only (make clips, post nothing)"
         type: boolean
         default: true
+
+concurrency:
+  group: daily-clips
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -39,6 +47,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
             python run.py --dry-run
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            python run.py --once-a-day
           else
             python run.py
           fi
